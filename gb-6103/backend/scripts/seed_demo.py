@@ -3,13 +3,14 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from migrations.v001_workbench import upgrade
+from migrations import v001_workbench, v002_audit_partition
 from src.config.resources import engine
 from src.config.settings import DEMO_PASSWORD
 from src.constants.roles import Role
 from src.domain.scenario import FIXTURES
 from src.models.cases import cases
 from src.models.users import users
+from src.services.audit_store import reset_phase_cache
 from src.utils.passwords import hash_password
 
 
@@ -22,8 +23,12 @@ def insert_new(db, table, key, values):
 
 
 def setup_schema():
+    # 顺序执行各版迁移；每版自身幂等，重复启动安全。
+    migrations = (v001_workbench, v002_audit_partition)
     with engine.begin() as db:
-        upgrade(db)
+        for migration in migrations:
+            migration.upgrade(db)
+    reset_phase_cache()
 
 
 def seed():

@@ -1,14 +1,7 @@
-from time import time
-from sqlalchemy import insert, select
-from src.models.audit import audit
+"""兼容层：历史调用方仍从 ``src.services.audit`` 取 record/history。
 
+实现已迁到 ``audit_store``，本模块只做转发，避免改动登记、送验、签核各服务。
+"""
+from src.services.audit_store import history, record
 
-def record(db, action, actor, entity, entity_id):
-    db.execute(insert(audit).values(
-        action=action, actor=actor, entity=entity, entity_id=entity_id, created_at=int(time())
-    ))
-
-
-def history(db, limit):
-    query = select(audit).order_by(audit.c.id.desc()).limit(limit)
-    return [dict(row) for row in db.execute(query).mappings()]
+__all__ = ["record", "history"]

@@ -56,8 +56,58 @@ docker compose up -d --build --wait
 
 `COMPOSE_PROJECT_NAME` 设置栈名，`FRONTEND_PORT`、`BACKEND_PORT`、`DB_PORT` 设置端口。通过 `DB_PASSWORD`、`JWT_SECRET`、`DEMO_PASSWORD` 配置本地凭据。设置 `SEED_DEMO=false` 可关闭演示数据载入，此时数据库初始没有演示账号。数据库密码调整后，已有数据卷需在数据库内同步修改用户密码。
 
+## 操作记录按月分表与在线迁移
+
+站点登记、送验（提交执行/执行完成）和签核都经 `src/services/audit_store.py` 写操作记录，保留全局单调的原编号 `id`。旧数据从单表 `audit_events` 在线迁到按月分表 `audit_events_part`，迁移期间业务不停写。
+
+### 表与归属月
+
+- `audit_events`：迁移期的写入主表，切换后冻结为历史表。
+- `audit_events_part`：PostgreSQL 声明式 `RANGE` 分区父表，按归属月 `bucket`（UTC，`YYYY-MM`）分区，主键 `(bucket, id)`，`id` 与旧表一一对应；每月分区由 `audit_ensure_partition` 按需幂等创建（含下月）。SQLite/MySQL 用每月实体表加 `audit_events_part` 并集视图模拟同一接口。
+- `audit_migration_state`：单例行迁移台账，记录阶段、断点 `last_id`、双方行数、逐月对账摘要和切换时间。
+
+阶段机：`not_started → running → backfilled → switched`，任何一步中断落 `failed` 并保留 `last_id`，重跑从断点续传。
+
+### 查询接口（游标分页）
+
+`GET /audit?limit=&cursor=`：
+
+- 首次不带 `cursor`：按打开瞬间已入库的最大 `id` 冻结高水位，并固定数据来源（迁移期读旧表、切换后读分表），游标经 `X-Next-Cursor` 响应头返回。
+- 后续带 `cursor`：在同一次查阅里按原编号倒序向前翻，续页用严格 `id < 上页末笔`，跨月分表也只认 `id` 衔接，不漏不重，直到最早一笔（不再返回 `X-Next-Cursor`）。
+- 查阅进行中并发写入的新记录不进入本次查阅（留给下一次查阅）；切换前发出去的游标带着 `legacy` 来源，切换后仍可把翻到一半的查阅接着翻完。
+- `GET /audit/migration`：查看迁移台账，供运维确认对账结果与是否已切换。
+
+### 迁移运行方式
+
+迁移器设计为可被定时任务反复调用，幂等且可重入；也可手动执行：
+
+```sh
+# 执行一轮：从断点续跑，逐月对账通过后原子切换；已切换则直接返回
+docker compose exec -T backend python -m scripts.migrate_audit
+# 只看台账不改动
+docker compose exec -T backend python -m scripts.migrate_audit --status
+```
+
+关键保证：
+
+- **照常写入**：迁移期旧表新行由 `AFTER INSERT` 触发器（便携方言为应用层双写）实时镜像进分表，与后台回填都按 `id` 幂等（`ON CONFLICT DO NOTHING`），互不覆盖。
+- **可恢复**：每搬一批提交并推进 `last_id`，进程中断后下一轮从该断点继续。
+- **对账才切换**：按归属月逐桶比对旧表与分表的行数和 SHA-256 内容摘要，任一桶缺失或不符都拒绝切换并置 `failed`；切换事务内加表锁再复核尾部增量，最后把镜像触发器换成改路由触发器。
+- **不打断旧查阅**：切换只改变新写入落点与新查阅来源，旧游标继续读冻结的旧表。
+
+`AUDIT_MIGRATE_BATCH` 控制每批回填行数（默认 500）。
+
 ## 验收范围
 
 各站通过真实保存点独立验收。演练的数据表在事务结束时清理。 当前界面用 JSON 编辑业务资料，以 JSON 下载证据。过程和截图保存在批次的 [验收记录](../../test-artifacts/gb-6103/TESTING.md)。
+
+操作记录分表与在线迁移的回归用例位于 `backend/tests/`，无需外部数据库或 Redis：用 SQLite 便携方言覆盖游标分页不漏不重、快照隔离、断点续传、逐月对账拦截、切换后路由以及切换前旧游标续翻。本地执行：
+
+```sh
+cd backend
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q
+```
 
 [MIT License](LICENSE)

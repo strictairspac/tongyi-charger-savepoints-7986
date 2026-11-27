@@ -17,3 +17,9 @@ export async function request(path, {method = "GET", data, raw = false, signal} 
     : error.detail;
   throw new Error(detail || `请求失败（${response.status}）`);
 }
+
+// 需要同时读取响应头（如分页游标 X-Next-Cursor）时使用，返回 {body, headers}。
+export async function requestWithHeaders(path, options = {}) {
+  const response = await request(path, {...options, raw: true});
+  return {body: await response.json(), headers: response.headers};
+}

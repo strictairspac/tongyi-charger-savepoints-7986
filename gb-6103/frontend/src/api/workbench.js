@@ -1,4 +1,4 @@
-import { request } from "./http.js";
+import { request, requestWithHeaders } from "./http.js";
 
 export const api = {
   config: () => request("/workbench"),
@@ -11,5 +11,9 @@ export const api = {
   review: id => request(`/runs/${id}/review`),
   submitReview: (id, data) => request(`/runs/${id}/review`, {method: "POST", data}),
   export: id => request(`/runs/${id}/export`, {raw: true}),
-  audit: () => request("/audit", {signal: AbortSignal.timeout(5000)}),
+  // 首次不带游标，返回 {body, headers}，headers 里可能有 X-Next-Cursor。
+  auditFirst: (limit = 25) => requestWithHeaders(`/audit?limit=${limit}`, {signal: AbortSignal.timeout(5000)}),
+  auditPage: (cursor, limit = 25) =>
+    requestWithHeaders(`/audit?limit=${limit}&cursor=${encodeURIComponent(cursor)}`, {signal: AbortSignal.timeout(5000)}),
+  auditMigration: () => request("/audit/migration", {signal: AbortSignal.timeout(5000)}),
 };
